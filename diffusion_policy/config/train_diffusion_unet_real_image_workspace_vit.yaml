@@ -1,0 +1,183 @@
+defaults:
+  - _self_
+  - task: real_pusht_image
+
+name: train_diffusion_unet_image
+_target_: diffusion_policy.workspace.train_diffusion_unet_image_workspace.TrainDiffusionUnetImageWorkspace
+
+task_name: ${task.name}
+shape_meta: ${task.shape_meta}
+exp_name: "default"
+
+horizon: 16
+n_obs_steps: 2
+n_action_steps: 8
+n_latency_steps: 0
+dataset_obs_steps: ${n_obs_steps}
+past_action_visible: False
+keypoint_visible_rate: 1.0
+obs_as_global_cond: True
+
+policy:
+  _target_: diffusion_policy.policy.diffusion_unet_image_policy.DiffusionUnetImagePolicy
+
+  shape_meta: ${shape_meta}
+  
+  noise_scheduler:
+    _target_: diffusers.schedulers.scheduling_ddim.DDIMScheduler
+    num_train_timesteps: 100
+    beta_start: 0.0001
+    beta_end: 0.02
+    # beta_schedule is important
+    # this is the best we found
+    beta_schedule: squaredcos_cap_v2
+    clip_sample: True
+    set_alpha_to_one: True
+    steps_offset: 0
+    prediction_type: epsilon # or sample
+
+  obs_encoder:
+    _target_: diffusion_policy.model.vision.multi_image_obs_encoder.MultiImageObsEncoder
+    shape_meta: ${shape_meta}
+    rgb_model:
+      _target_: diffusion_policy.model.vision.model_getter.get_resnet
+      name: resnet18
+      weights: null
+    resize_shape: [240, 320]
+    crop_shape: [216, 288] # ch, cw 240x320 90%
+    random_crop: True
+
+    # _target_: diffusion_policy.model.vision.timm_obs_encoder.TimmObsEncoder # 指定观测编码器的执行目标，TIMM 观测编码器
+    # shape_meta: ${shape_meta}
+    # model_name: 'vit_base_patch16_clip_224.openai'
+    # # model_name: 'convnext_base.clip_laion2b_augreg_ft_in12k'
+    # pretrained: True  # 指定是否使用预训练的模型
+    # frozen: False     # 指定是否冻结模型参数
+    # global_pool: ''   # 指定全局池化的类型，这里使用的是空字符串，可能意味着不使用全局池化
+    # # 'avg' or 'max' or 'soft_attention' or 'spatial_embedding' or 'transformer' or 'attention_pool_2d'
+    # feature_aggregation: 'attention_pool_2d'  # 指定特征聚合的类型，这里使用的是 attention_pool_2d
+    # # feature_aggregation: null
+    # position_encording: 'sinusoidal' # 'learnable' or 'sinusoidal'. it only works for transformer
+    # # 指定位置编码的类型，这里使用的是正弦位置编码
+    # downsample_ratio: 32  # 指定下采样的比例 # it only works for resnet. 32 (7x7) or 16 (14x14)
+    
+    # # 指定用于预处理输入数据的transforms
+    # # 在训练数据加载器和验证数据加载器中应用，以增强模型的泛化能力
+    # # 在将数据传递给模型之前应用，以确保模型不会在训练过程中看到经过增强的数据
+    # transforms:
+    #   - type: RandomCrop
+    #     ratio: 0.95     # 指定变换的类型为随机裁剪
+    #   - _target_: torchvision.transforms.RandomRotation # 随机旋转输入图像
+    #     degrees:
+    #       - -5.0
+    #       - 5.0
+    #     expand: false
+    #   - _target_: torchvision.transforms.ColorJitter    # 随机调整输入图像的亮度、对比度、饱和度和色调
+    #     brightness: 0.3
+    #     contrast: 0.4
+    #     saturation: 0.5
+    #     hue: 0.08
+    use_group_norm: True    # 指定是否使用组归一化
+    share_rgb_model: False  # 指定是否共享 RGB 模型
+    imagenet_norm: True     # 指定是否使用 ImageNet 归一化
+
+  horizon: ${horizon}
+  n_action_steps: ${eval:'${n_action_steps}+${n_latency_steps}'}
+  n_obs_steps: ${n_obs_steps}
+  num_inference_steps: 100
+  obs_as_global_cond: ${obs_as_global_cond}
+  # crop_shape: null
+  diffusion_step_embed_dim: 128
+  down_dims: [512, 1024, 2048]
+  kernel_size: 5
+  n_groups: 8
+  cond_predict_scale: True
+
+  # scheduler.step params
+  # predict_epsilon: True
+
+ema:
+  _target_: diffusion_policy.model.diffusion.ema_model.EMAModel
+  update_after_step: 0
+  inv_gamma: 1.0
+  power: 0.75
+  min_value: 0.0
+  max_value: 0.9999
+
+dataloader:
+  batch_size: 64
+  num_workers: 8
+  shuffle: True
+  pin_memory: True
+  persistent_workers: True
+
+val_dataloader:
+  batch_size: 64
+  num_workers: 8
+  shuffle: False
+  pin_memory: True
+  persistent_workers: True
+
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 1.0e-4
+  betas: [0.95, 0.999]
+  eps: 1.0e-8
+  weight_decay: 1.0e-6
+
+training:
+  device: "cuda:0"
+  seed: 42
+  debug: False
+  resume: False
+  # optimization
+  lr_scheduler: cosine
+  lr_warmup_steps: 500
+  num_epochs: 600
+  gradient_accumulate_every: 1
+  # EMA destroys performance when used with BatchNorm
+  # replace BatchNorm with GroupNorm.
+  use_ema: True
+  freeze_encoder: False
+  # training loop control
+  # in epochs
+  rollout_every: 50
+  checkpoint_every: 50
+  val_every: 1
+  sample_every: 5
+  # steps per epoch
+  max_train_steps: null
+  max_val_steps: null
+  # misc
+  tqdm_interval_sec: 1.0
+
+logging:
+  project: diffusion_policy_debug
+  resume: False
+  mode: online
+  name: ${now:%Y.%m.%d-%H.%M.%S}_${name}_${task_name}
+  tags: ["${name}", "${task_name}", "${exp_name}"]
+  id: null
+  group: null
+
+checkpoint:
+  topk:
+    monitor_key: train_loss
+    mode: min
+    k: 5
+    format_str: 'epoch={epoch:04d}-train_loss={train_loss:.3f}.ckpt'
+  save_last_ckpt: True
+  save_last_snapshot: False
+
+multi_run:
+  run_dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}_${task_name}
+  wandb_name_base: ${now:%Y.%m.%d-%H.%M.%S}_${name}_${task_name}
+
+hydra:
+  job:
+    override_dirname: ${name}
+  run:
+    dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}_${task_name}
+  sweep:
+    dir: data/outputs/${now:%Y.%m.%d}/${now:%H.%M.%S}_${name}_${task_name}
+    subdir: ${hydra.job.num}

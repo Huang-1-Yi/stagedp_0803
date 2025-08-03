@@ -1,0 +1,27 @@
+执行效果对比
+假设配置为：
+
+optimizer:
+  _target_: torch.optim.AdamW
+  lr: 1e-3
+  weight_decay: 1e-4
+
+policy:
+  obs_encoder:
+    pretrained: true
+​​代码A​​执行结果：
+
+强制使用AdamW
+输出编码器参数数量
+优化器有两组参数（学习率分别为1e-3和1e-4）
+​​代码B​​执行结果：
+
+pretrained=True分支使用AdamW（但不过滤参数）
+输出分层学习率日志
+​​优化代码​​执行结果：
+
+动态创建AdamW优化器（通过build_optimizer）
+过滤obs_encoder冻结参数（收集可训练参数）
+自动设置两组学习率（主干1e-3，编码器1e-4）
+输出编码器可训练参数数量
+输出分层学习率日志
